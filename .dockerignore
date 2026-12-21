@@ -1,0 +1,9 @@
+node_modules
+.next
+.git
+.env
+.env*.local
+charts
+docker-compose.yml
+README.md
+*.log

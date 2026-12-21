@@ -1,0 +1,25 @@
+# Local cluster overrides (kind / minikube / k3s)
+replicaCount: 1
+
+image:
+  repository: leetcode-tracker
+  tag: "dev"
+  pullPolicy: Never
+
+ingress:
+  enabled: true
+  className: nginx
+  hosts:
+    - host: leetcode.local
+      paths:
+        - path: /
+          pathType: Prefix
+
+app:
+  nodeEnv: "production"
+
+postgresql:
+  enabled: true
+  primary:
+    persistence:
+      enabled: false

@@ -1,0 +1,35 @@
+{{- if .Values.syncCronJob.enabled }}
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: {{ include "leetcode-tracker.fullname" . }}-sync
+  labels:
+    {{- include "leetcode-tracker.labels" . | nindent 4 }}
+spec:
+  schedule: {{ .Values.syncCronJob.schedule | quote }}
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      template:
+        spec:
+          restartPolicy: OnFailure
+          containers:
+            - name: leetcode-sync
+              image: "{{ .Values.syncCronJob.image.repository }}:{{ .Values.syncCronJob.image.tag }}"
+              imagePullPolicy: {{ .Values.syncCronJob.image.pullPolicy }}
+              env:
+                - name: SYNC_CRON_SECRET
+                  valueFrom:
+                    secretKeyRef:
+                      name: {{ include "leetcode-tracker.secretName" . }}
+                      key: SYNC_CRON_SECRET
+              command:
+                - /bin/sh
+                - -c
+                - |
+                  curl -fsS -X POST \
+                    -H "x-sync-secret: ${SYNC_CRON_SECRET}" \
+                    "http://{{ include "leetcode-tracker.fullname" . }}:{{ .Values.service.port }}/api/sync"
+{{- end }}

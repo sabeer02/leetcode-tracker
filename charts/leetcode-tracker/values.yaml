@@ -1,0 +1,70 @@
+replicaCount: 1
+
+image:
+  repository: leetcode-tracker
+  pullPolicy: IfNotPresent
+  tag: "0.1.0"
+
+imagePullSecrets: []
+nameOverride: ""
+fullnameOverride: ""
+
+service:
+  type: ClusterIP
+  port: 80
+  targetPort: 3000
+
+ingress:
+  enabled: false
+  className: nginx
+  annotations: {}
+  hosts:
+    - host: leetcode.local
+      paths:
+        - path: /
+          pathType: Prefix
+  tls: []
+
+resources:
+  requests:
+    cpu: 100m
+    memory: 256Mi
+  limits:
+    cpu: 500m
+    memory: 512Mi
+
+app:
+  nodeEnv: "production"
+
+# In production, prefer setting existingSecret to a pre-created K8s Secret / ExternalSecret
+secrets:
+  existingSecret: ""
+  syncCronSecret: "change-me-sync-secret"
+
+# Database connection (used when postgresql.enabled is false)
+externalDatabase:
+  url: ""
+
+# Bitnami PostgreSQL subchart configuration
+postgresql:
+  enabled: true
+  auth:
+    username: leetcode
+    password: leetcode_change_me
+    database: leetcode_tracker
+  primary:
+    persistence:
+      enabled: true
+      size: 5Gi
+
+migration:
+  enabled: true
+  backoffLimit: 3
+
+syncCronJob:
+  enabled: true
+  schedule: "0 */6 * * *" # Every 6 hours
+  image:
+    repository: curlimages/curl
+    tag: "8.11.1"
+    pullPolicy: IfNotPresent

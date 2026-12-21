@@ -1,0 +1,45 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  :root {
+    --background: 222 47% 3%;
+    --foreground: 210 40% 98%;
+    --card: 222 40% 6.5%;
+    --card-foreground: 210 40% 98%;
+    --primary: 193 95% 58%;
+    --primary-foreground: 222 47% 4%;
+    --secondary: 220 30% 11%;
+    --secondary-foreground: 210 40% 96%;
+    --muted: 220 28% 10%;
+    --muted-foreground: 215 18% 64%;
+    --accent: 217 32% 14%;
+    --accent-foreground: 210 40% 98%;
+    --destructive: 0 62.8% 35%;
+    --destructive-foreground: 210 40% 98%;
+    --border: 215 26% 15%;
+    --input: 215 26% 16%;
+    --ring: 193 95% 58%;
+    --radius: 0.75rem;
+  }
+
+  * {
+    @apply border-border;
+  }
+
+  body {
+    @apply bg-[#04060a] text-foreground antialiased selection:bg-cyan-400/30 selection:text-cyan-100;
+  }
+}
+
+.neon-pill-btn {
+  background: linear-gradient(95deg, #0ea5e9 0%, #38bdf8 48%, #5eead4 100%);
+  color: #030712;
+  box-shadow: 0 0 24px rgba(56, 189, 248, 0.35);
+}
+
+.neon-pill-btn:hover {
+  box-shadow: 0 0 32px rgba(56, 189, 248, 0.55);
+  filter: brightness(1.06);
+}
