@@ -4,6 +4,22 @@
 
 ---
 
+## Screenshots
+
+### Overview Dashboard
+![Overview Dashboard](docs/screenshots/01-dashboard.png)
+
+### Questions Manager
+![Questions Manager](docs/screenshots/02-questions.png)
+
+### Interactive Study Guide & Animated B&W Diagram
+![Study Guide & Animated Diagram](docs/screenshots/03-study-guide-diagram.png)
+
+### Interactive 34-Topic Roadmap Tree
+![Interactive Roadmap Tree](docs/screenshots/04-roadmap-tree.png)
+
+---
+
 ## Features
 
 - **LeetCode Profile Sync (Two-Tier):**
