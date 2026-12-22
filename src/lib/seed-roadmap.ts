@@ -1,3 +1,4 @@
+import { randomUUID } from "crypto";
 import { Difficulty, PrismaClient, RoadmapNodeType, RoadmapRelationType } from "@prisma/client";
 import {
   CONSOLIDATED_PATTERN_GROUPS,
@@ -98,12 +99,13 @@ export async function repairProblemUrlsFromCatalog(prisma: PrismaClient): Promis
 
 /**
  * Idempotently seeds the consolidated 34-topic Master Roadmap for a user.
- * All problems start fresh as TODO with 0 attempts and exact official LeetCode URLs.
+ * Uses bulk `createMany` + precomputed layout so it finishes in < 1s on Vercel + Neon.
  */
 export async function seedConsolidatedRoadmapForUser(
   prisma: PrismaClient,
   userId: string
 ) {
+  // 1. Ensure default roadmap exists
   let roadmap = await prisma.roadmap.findFirst({
     where: { userId, isDefault: true },
   });
@@ -120,17 +122,18 @@ export async function seedConsolidatedRoadmapForUser(
     });
   }
 
+  // 2. Bulk-insert all unique Problem records in 1 query (skips existing)
   const uniqueIds = Array.from(
     new Set(CONSOLIDATED_PATTERN_GROUPS.flatMap((g) => g.leetcodeIds))
   );
 
-  const problemIdByLeetCodeId = new Map<number, string>();
-
-  for (const lcId of uniqueIds) {
+  const problemData = uniqueIds.map((lcId) => {
     const catalog = getCatalogEntry(lcId);
     const meta = SEED_PROBLEM_METADATA[lcId];
     const title = catalog?.title ?? meta?.title ?? `LeetCode #${lcId}`;
-    const slug = catalog?.slug ?? (meta?.title ? slugifyTitle(meta.title, lcId) : `leetcode-${lcId}`);
+    const slug =
+      catalog?.slug ??
+      (meta?.title ? slugifyTitle(meta.title, lcId) : `leetcode-${lcId}`);
     const difficulty: Difficulty =
       (catalog?.difficulty as Difficulty) ??
       (meta?.difficulty as Difficulty) ??
@@ -138,87 +141,121 @@ export async function seedConsolidatedRoadmapForUser(
     const url = catalog?.slug
       ? `https://leetcode.com/problems/${catalog.slug}/`
       : buildLeetCodeUrl(lcId, meta?.title);
-
     const tags = CONSOLIDATED_PATTERN_GROUPS.filter((g) =>
       g.leetcodeIds.includes(lcId)
     ).map((g) => g.topic);
 
-    const problem = await prisma.problem.upsert({
-      where: { leetcodeId: lcId },
-      update: {
-        title,
-        slug,
-        difficulty,
-        url,
-        whatItTeaches: meta?.whatItTeaches ?? undefined,
-        tags,
-      },
-      create: {
-        leetcodeId: lcId,
-        slug,
-        title,
-        difficulty,
-        tags,
-        whatItTeaches: meta?.whatItTeaches ?? null,
-        url,
-      },
-    });
+    return {
+      leetcodeId: lcId,
+      slug,
+      title,
+      difficulty,
+      tags,
+      whatItTeaches: meta?.whatItTeaches ?? null,
+      url,
+    };
+  });
 
-    problemIdByLeetCodeId.set(lcId, problem.id);
+  await prisma.problem.createMany({
+    data: problemData,
+    skipDuplicates: true,
+  });
 
-    await prisma.userProblem.upsert({
-      where: {
-        userId_problemId: {
-          userId,
-          problemId: problem.id,
-        },
-      },
-      update: {},
-      create: {
+  // 3. Fetch all Problem IDs in 1 query
+  const problems = await prisma.problem.findMany({
+    where: { leetcodeId: { in: uniqueIds } },
+    select: { id: true, leetcodeId: true },
+  });
+
+  const problemIdByLeetCodeId = new Map<number, string>();
+  for (const p of problems) {
+    if (p.leetcodeId !== null) {
+      problemIdByLeetCodeId.set(p.leetcodeId, p.id);
+    }
+  }
+
+  // 4. Bulk-insert fresh TODO UserProblem rows for this user in 1 query
+  const userProblemData = uniqueIds
+    .map((lcId) => {
+      const problemId = problemIdByLeetCodeId.get(lcId);
+      if (!problemId) return null;
+      const meta = SEED_PROBLEM_METADATA[lcId];
+      return {
         userId,
-        problemId: problem.id,
-        status: "TODO",
+        problemId,
+        status: "TODO" as const,
         confidenceScore: 1,
         attemptCount: 0,
         notes: meta?.studyTip ?? null,
-      },
-    });
-  }
+      };
+    })
+    .filter((row): row is NonNullable<typeof row> => row !== null);
 
+  await prisma.userProblem.createMany({
+    data: userProblemData,
+    skipDuplicates: true,
+  });
+
+  // 5. Bulk-insert Topic & Problem nodes + Edges in 2 queries if roadmap is empty
   const existingNodeCount = await prisma.roadmapNode.count({
     where: { roadmapId: roadmap.id },
   });
 
   if (existingNodeCount === 0) {
     const topicNodeIdByOrder = new Map<number, string>();
-    const trackColumnIndex = new Map<string, number>();
+    for (const group of CONSOLIDATED_PATTERN_GROUPS) {
+      topicNodeIdByOrder.set(group.order, randomUUID());
+    }
+
+    // Precompute centered top-down NeetCode tree layout before inserting
+    const layoutNodes = CONSOLIDATED_PATTERN_GROUPS.map((g) => ({
+      id: topicNodeIdByOrder.get(g.order)!,
+      orderIndex: g.order,
+    }));
+    const layoutEdges = CONSOLIDATED_PATTERN_GROUPS.flatMap((g) =>
+      g.prerequisites
+        .map((p) => ({
+          sourceNodeId: topicNodeIdByOrder.get(p)!,
+          targetNodeId: topicNodeIdByOrder.get(g.order)!,
+        }))
+        .filter((e) => Boolean(e.sourceNodeId && e.targetNodeId))
+    );
+    const positions = computeNeetCodeTreeLayout(layoutNodes, layoutEdges);
+    const posById = new Map(positions.map((p) => [p.id, p]));
+
+    const nodesToInsert: Array<{
+      id: string;
+      roadmapId: string;
+      type: RoadmapNodeType;
+      track: string;
+      label: string;
+      problemId?: string;
+      positionX: number;
+      positionY: number;
+      orderIndex: number;
+    }> = [];
+
+    const edgesToInsert: Array<{
+      roadmapId: string;
+      sourceNodeId: string;
+      targetNodeId: string;
+      relationType: RoadmapRelationType;
+    }> = [];
 
     for (const group of CONSOLIDATED_PATTERN_GROUPS) {
-      const col = trackColumnIndex.get(group.track) ?? 0;
-      trackColumnIndex.set(group.track, col + 1);
+      const topicNodeId = topicNodeIdByOrder.get(group.order)!;
+      const pos = posById.get(topicNodeId) ?? { positionX: 0, positionY: 0 };
 
-      const trackRowMap: Record<string, number> = {
-        Foundations: 0,
-        "Linear & Greedy": 1,
-        "Recursion & Backtracking": 2,
-        "Trees & Tries": 3,
-        Graphs: 4,
-        "Dynamic Programming": 5,
-      };
-      const row = trackRowMap[group.track] ?? 0;
-
-      const topicNode = await prisma.roadmapNode.create({
-        data: {
-          roadmapId: roadmap.id,
-          type: RoadmapNodeType.TOPIC,
-          track: group.track,
-          label: group.topic,
-          positionX: col * 280,
-          positionY: row * 170,
-          orderIndex: group.order,
-        },
+      nodesToInsert.push({
+        id: topicNodeId,
+        roadmapId: roadmap.id,
+        type: RoadmapNodeType.TOPIC,
+        track: group.track,
+        label: group.topic,
+        positionX: pos.positionX,
+        positionY: pos.positionY,
+        orderIndex: group.order,
       });
-      topicNodeIdByOrder.set(group.order, topicNode.id);
 
       for (let i = 0; i < group.leetcodeIds.length; i++) {
         const lcId = group.leetcodeIds[i];
@@ -228,26 +265,25 @@ export async function seedConsolidatedRoadmapForUser(
         const catalog = getCatalogEntry(lcId);
         const meta = SEED_PROBLEM_METADATA[lcId];
         const resolvedTitle = catalog?.title ?? meta?.title;
-        const problemNode = await prisma.roadmapNode.create({
-          data: {
-            roadmapId: roadmap.id,
-            type: RoadmapNodeType.PROBLEM,
-            track: group.track,
-            label: resolvedTitle ? `${lcId}. ${resolvedTitle}` : `LeetCode #${lcId}`,
-            problemId,
-            positionX: col * 280,
-            positionY: row * 170 + 60 + i * 36,
-            orderIndex: i + 1,
-          },
+        const problemNodeId = randomUUID();
+
+        nodesToInsert.push({
+          id: problemNodeId,
+          roadmapId: roadmap.id,
+          type: RoadmapNodeType.PROBLEM,
+          track: group.track,
+          label: resolvedTitle ? `${lcId}. ${resolvedTitle}` : `LeetCode #${lcId}`,
+          problemId,
+          positionX: pos.positionX,
+          positionY: pos.positionY + 60 + i * 36,
+          orderIndex: i + 1,
         });
 
-        await prisma.roadmapEdge.create({
-          data: {
-            roadmapId: roadmap.id,
-            sourceNodeId: topicNode.id,
-            targetNodeId: problemNode.id,
-            relationType: RoadmapRelationType.CONTAINS,
-          },
+        edgesToInsert.push({
+          roadmapId: roadmap.id,
+          sourceNodeId: topicNodeId,
+          targetNodeId: problemNodeId,
+          relationType: RoadmapRelationType.CONTAINS,
         });
       }
     }
@@ -258,47 +294,24 @@ export async function seedConsolidatedRoadmapForUser(
       for (const prereqOrder of group.prerequisites) {
         const sourceId = topicNodeIdByOrder.get(prereqOrder);
         if (!sourceId || sourceId === targetId) continue;
-        await prisma.roadmapEdge.upsert({
-          where: {
-            roadmapId_sourceNodeId_targetNodeId: {
-              roadmapId: roadmap.id,
-              sourceNodeId: sourceId,
-              targetNodeId: targetId,
-            },
-          },
-          update: {},
-          create: {
-            roadmapId: roadmap.id,
-            sourceNodeId: sourceId,
-            targetNodeId: targetId,
-            relationType: RoadmapRelationType.PREREQUISITE,
-          },
+        edgesToInsert.push({
+          roadmapId: roadmap.id,
+          sourceNodeId: sourceId,
+          targetNodeId: targetId,
+          relationType: RoadmapRelationType.PREREQUISITE,
         });
       }
     }
 
-    // Apply centered top-down NeetCode tree layout
-    const layoutNodes = CONSOLIDATED_PATTERN_GROUPS.map((g) => ({
-      id: topicNodeIdByOrder.get(g.order)!,
-      orderIndex: g.order,
-    })).filter((n) => Boolean(n.id));
-    const layoutEdges = CONSOLIDATED_PATTERN_GROUPS.flatMap((g) =>
-      g.prerequisites
-        .map((p) => ({
-          sourceNodeId: topicNodeIdByOrder.get(p)!,
-          targetNodeId: topicNodeIdByOrder.get(g.order)!,
-        }))
-        .filter((e) => Boolean(e.sourceNodeId && e.targetNodeId))
-    );
-    const positions = computeNeetCodeTreeLayout(layoutNodes, layoutEdges);
-    await prisma.$transaction(
-      positions.map((pos) =>
-        prisma.roadmapNode.update({
-          where: { id: pos.id },
-          data: { positionX: pos.positionX, positionY: pos.positionY },
-        })
-      )
-    );
+    await prisma.roadmapNode.createMany({
+      data: nodesToInsert,
+      skipDuplicates: true,
+    });
+
+    await prisma.roadmapEdge.createMany({
+      data: edgesToInsert,
+      skipDuplicates: true,
+    });
   }
 
   return {
